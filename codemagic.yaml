@@ -1,0 +1,47 @@
+workflows:
+  scrollshot-ipa:
+    name: ScrollShot IPA
+    max_build_duration: 30
+    instance_type: mac_mini_m2
+    environment:
+      xcode: latest
+    scripts:
+      - name: Install XcodeGen
+        script: brew install xcodegen
+      - name: Generate project
+        script: xcodegen generate
+      - name: Build unsigned
+        script: |
+          xcodebuild \
+            -project ScrollShot.xcodeproj \
+            -scheme ScrollShot \
+            -configuration Release \
+            -sdk iphoneos \
+            -destination 'generic/platform=iOS' \
+            -derivedDataPath build \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY="" \
+            DEVELOPMENT_TEAM="" \
+            build
+      - name: Package IPA (ad-hoc + screen-recording entitlements)
+        script: |
+          set -e
+          rm -rf Payload ScrollShot-unsigned-v1.0.0.ipa
+          mkdir -p Payload
+          cp -R build/Build/Products/Release-iphoneos/ScrollShot.app Payload/
+          codesign -f -s - --entitlements ScrollShot.entitlements Payload/ScrollShot.app
+          echo "--- embedded entitlements ---"
+          codesign -d --entitlements - --xml Payload/ScrollShot.app || true
+          echo "--- bundle info ---"
+          /usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' Payload/ScrollShot.app/Info.plist
+          /usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' Payload/ScrollShot.app/Info.plist
+          /usr/libexec/PlistBuddy -c 'Print :MinimumOSVersion' Payload/ScrollShot.app/Info.plist
+          /usr/libexec/PlistBuddy -c 'Print :CFBundleDisplayName' Payload/ScrollShot.app/Info.plist
+          echo "--- icon check ---"
+          ls Payload/ScrollShot.app | grep -iE 'appicon|assets.car' || { echo "ICON MISSING"; exit 1; }
+          file Payload/ScrollShot.app/ScrollShot
+          zip -qry ScrollShot-unsigned-v1.0.0.ipa Payload
+          ls -lh ScrollShot-unsigned-v1.0.0.ipa
+    artifacts:
+      - ScrollShot-unsigned-v1.0.0.ipa
