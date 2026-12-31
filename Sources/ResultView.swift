@@ -158,7 +158,8 @@ struct ResultView: View {
                 : StitchEngine.makePlan(profiles: session.profiles,
                                         frameWidth: session.frameWidth,
                                         frameHeight: session.frameHeight,
-                                        manualTop: top, manualBottom: bottom)
+                                        manualTop: top, manualBottom: bottom,
+                                        refinedOffsetsPx: session.refinedOffsetsPx)
             let image = LongImageRenderer.renderPreview(session: session, plan: plan)
             return (plan, image)
         }.value

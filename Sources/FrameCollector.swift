@@ -13,6 +13,8 @@ struct SessionResult: Identifiable {
     let frameHeight: Int
     let plan: StitchPlan
     let sourceLabel: String
+    /// 全分辨率复核后的相邻关键帧偏移（像素），手动调顶/底栏时复用
+    var refinedOffsetsPx: [Int]? = nil
     var id: String { directory.path }
 }
 
@@ -32,6 +34,11 @@ final class FrameCollector {
     private var cumulativeOffsetPx = 0
     private var lastCandidate: (image: CGImage, profile: FrameProfile)?
     private var lastCandidateIsKeyframe = false
+    private var lastCandidateTime = Date.distantPast
+    /// 上一步关键帧步长（剖面行），作连续性先验
+    private var lastStepOffset: Int?
+    /// 切回本 App 的时刻：此后不久的候选帧是切换动画，不做尾帧补齐
+    private var foregroundTime: Date?
 
     init() {
         directory = FileManager.default.temporaryDirectory
@@ -61,6 +68,7 @@ final class FrameCollector {
             saveKeyframe(image: image, profile: profile, lossless: lossless)
             lastCandidate = (image, profile)
             lastCandidateIsKeyframe = true
+            lastCandidateTime = Date()
             updateEstimated(currentOffsetPx: 0)
             return true
         }
@@ -70,20 +78,29 @@ final class FrameCollector {
         let provMid = profileH - provTop - provBottom
         guard let last = profiles.last else { return false }
         let est = StitchEngine.estimateOffset(from: last, to: profile,
-                                              top: provTop, bottom: provBottom)
+                                              top: provTop, bottom: provBottom,
+                                              expectedOffset: lastStepOffset)
         let scaleY = Double(frameHeight) / Double(profileH)
         let offsetPx = Int((Double(est.offset) * scaleY).rounded())
         if Double(est.offset) >= StitchEngine.keyframeMinFrac * Double(provMid) {
             cumulativeOffsetPx += max(0, offsetPx)
             saveKeyframe(image: image, profile: profile, lossless: lossless)
             lastCandidateIsKeyframe = true
+            lastStepOffset = est.offset
             updateEstimated(currentOffsetPx: 0)
         } else {
             lastCandidateIsKeyframe = false
             updateEstimated(currentOffsetPx: max(0, offsetPx))
         }
         lastCandidate = (image, profile)
+        lastCandidateTime = Date()
         return true
+    }
+
+    /// 用户切回本 App 时调用：切换动画帧不再收，尾帧补齐时
+    /// 忽略切回前 0.6 秒内的候选帧（多半是 App 切换动画）。
+    func noteForeground() {
+        foregroundTime = Date()
     }
 
     private func updateEstimated(currentOffsetPx: Int) {
@@ -112,23 +129,135 @@ final class FrameCollector {
 
     /// 收尾：把尾部未达关键帧阈值的一段滚动也补上，然后生成拼接计划。
     func finalize(sourceLabel: String) -> SessionResult? {
-        if !lastCandidateIsKeyframe, let candidate = lastCandidate, let last = profiles.last {
+        let candidateIsTransition = foregroundTime.map {
+            lastCandidateTime > $0.addingTimeInterval(-0.6)
+        } ?? false
+        if !lastCandidateIsKeyframe, !candidateIsTransition,
+           let candidate = lastCandidate, let last = profiles.last {
             let profileH = candidate.profile.height
             let provTop = Int(Double(profileH) * StitchEngine.provTopFrac)
             let provBottom = Int(Double(profileH) * StitchEngine.provBottomFrac)
             let provMid = profileH - provTop - provBottom
             let est = StitchEngine.estimateOffset(from: last, to: candidate.profile,
-                                                  top: provTop, bottom: provBottom)
-            if Double(est.offset) >= StitchEngine.tailMinFrac * Double(provMid) {
+                                                  top: provTop, bottom: provBottom,
+                                                  expectedOffset: lastStepOffset)
+            if Double(est.offset) >= StitchEngine.tailMinFrac * Double(provMid),
+               est.score <= StitchEngine.seamScoreWarn {
                 saveKeyframe(image: candidate.image, profile: candidate.profile, lossless: false)
             }
         }
         guard !frameURLs.isEmpty, frameURLs.count == profiles.count else { return nil }
+        trimGarbageHeadTail()
+        dropBadMiddleFrames()
+        guard !frameURLs.isEmpty, frameURLs.count == profiles.count else { return nil }
+        let refined = refinedOffsets()
         let plan = StitchEngine.makePlan(profiles: profiles,
-                                         frameWidth: frameWidth, frameHeight: frameHeight)
+                                         frameWidth: frameWidth, frameHeight: frameHeight,
+                                         refinedOffsetsPx: refined)
         return SessionResult(directory: directory, frameURLs: frameURLs, profiles: profiles,
                              frameWidth: frameWidth, frameHeight: frameHeight,
-                             plan: plan, sourceLabel: sourceLabel)
+                             plan: plan, sourceLabel: sourceLabel,
+                             refinedOffsetsPx: refined)
+    }
+
+    /// 剔除头/尾的垃圾帧：系统共享弹窗、本 App 界面、切换动画帧
+    /// 与相邻内容帧对不上（分数高且置信度低），拼进去就是长图
+    /// 顶部那截弹窗画面。正常滚动帧之间总有重叠，不会误剔；
+    /// 滑太快的第一帧被剔也只是少一屏，不会出垃圾图。
+    private func trimGarbageHeadTail() {
+        func isGarbagePair(_ a: FrameProfile, _ b: FrameProfile) -> Bool {
+            let h = a.height
+            let est = StitchEngine.estimateOffset(
+                from: a, to: b,
+                top: Int(Double(h) * StitchEngine.provTopFrac),
+                bottom: Int(Double(h) * StitchEngine.provBottomFrac))
+            return est.score > StitchEngine.seamScoreWarn
+                && est.confidence < StitchEngine.seamConfWarn
+        }
+        while profiles.count > 1, isGarbagePair(profiles[0], profiles[1]) {
+            try? FileManager.default.removeItem(at: frameURLs[0])
+            frameURLs.removeFirst()
+            profiles.removeFirst()
+        }
+        while profiles.count > 1,
+              isGarbagePair(profiles[profiles.count - 2], profiles[profiles.count - 1]) {
+            try? FileManager.default.removeItem(at: frameURLs[frameURLs.count - 1])
+            frameURLs.removeLast()
+            profiles.removeLast()
+        }
+    }
+
+    /// 中间帧与前一帧对不上、但跳过它能与再下一帧对上时，丢弃该帧
+    /// （动画/弹窗/通知闪过的一帧），避免一处接缝毁掉整张长图。
+    private func dropBadMiddleFrames() {
+        func estimate(_ i: Int, _ j: Int) -> OffsetEstimate {
+            let h = profiles[i].height
+            return StitchEngine.estimateOffset(
+                from: profiles[i], to: profiles[j],
+                top: Int(Double(h) * StitchEngine.provTopFrac),
+                bottom: Int(Double(h) * StitchEngine.provBottomFrac))
+        }
+        var i = 1
+        while i < profiles.count - 1 {
+            let direct = estimate(i - 1, i)
+            let directBad = direct.score > StitchEngine.seamScoreWarn
+                || direct.confidence < StitchEngine.seamConfWarn
+            if directBad {
+                let skip = estimate(i - 1, i + 1)
+                if skip.score <= StitchEngine.seamScoreWarn,
+                   skip.confidence >= StitchEngine.seamConfWarn, skip.offset > 0 {
+                    try? FileManager.default.removeItem(at: frameURLs[i])
+                    frameURLs.remove(at: i)
+                    profiles.remove(at: i)
+                    continue
+                }
+            }
+            i += 1
+        }
+    }
+
+    /// 全分辨率复核相邻关键帧偏移。失败（读图失败等）返回 nil，
+    /// 拼接计划退回剖面偏移。
+    private func refinedOffsets() -> [Int]? {
+        guard profiles.count > 1 else { return nil }
+        let profileH = profiles[0].height
+        let scaleY = Double(frameHeight) / Double(profileH)
+        let provTop = Int(Double(profileH) * StitchEngine.provTopFrac)
+        let provBottom = Int(Double(profileH) * StitchEngine.provBottomFrac)
+        var provOffsets: [Int] = []
+        for i in 0..<profiles.count - 1 {
+            let est = StitchEngine.estimateOffset(from: profiles[i], to: profiles[i + 1],
+                                                  top: provTop, bottom: provBottom,
+                                                  expectedOffset: provOffsets.last)
+            provOffsets.append(est.offset)
+        }
+        let bands = StitchEngine.detectBands(profiles: profiles, offsets: provOffsets)
+        let topPx = Int((Double(bands.top) * scaleY).rounded())
+        let bottomPx = Int((Double(bands.bottom) * scaleY).rounded())
+        let searchRadius = Int(scaleY.rounded()) + 4
+        // 逐对流式复核，只保留上一帧灰度，避免长捕获时全帧驻留内存
+        var result: [Int] = []
+        var prevCoarse: Int?
+        var prevGray: (width: Int, height: Int, pixels: [UInt8])?
+        for i in 0..<profiles.count {
+            guard let source = CGImageSourceCreateWithURL(frameURLs[i] as CFURL, nil),
+                  let image = CGImageSourceCreateImageAtIndex(source, 0, nil),
+                  let gray = StitchEngine.makeGrayFullRes(from: image)
+            else { return nil }
+            if let prevGray {
+                let est = StitchEngine.estimateOffset(from: profiles[i - 1], to: profiles[i],
+                                                      top: bands.top, bottom: bands.bottom,
+                                                      expectedOffset: prevCoarse)
+                prevCoarse = est.offset
+                let coarsePx = Int((Double(est.offset) * scaleY).rounded())
+                result.append(StitchEngine.refineOffsetPx(
+                    grayA: prevGray, grayB: gray,
+                    coarsePx: coarsePx, searchRadius: searchRadius,
+                    topPx: topPx, bottomPx: bottomPx))
+            }
+            prevGray = gray
+        }
+        return result
     }
 
     func discard() {
@@ -195,6 +324,37 @@ enum LongImageRenderer {
                                                             width: plan.width,
                                                             height: segment.height))
                 else { return }
+                // 接缝羽化：本段上方 feather 行用 alpha 渐变叠到上一段，
+                // 消除硬分割线。羽化区不越过顶栏下界和画布顶部。
+                let feather = min(segment.feather,
+                                  segment.sourceY - plan.topBand,
+                                  segment.destY)
+                if feather > 0,
+                   let featherStrip = frame.cropping(
+                       to: CGRect(x: 0, y: segment.sourceY - feather,
+                                  width: plan.width, height: feather)) {
+                    let slices = 14
+                    for s in 0..<slices {
+                        let srcY0 = Double(feather * s) / Double(slices)
+                        let srcY1 = Double(feather * (s + 1)) / Double(slices)
+                        guard let slice = featherStrip.cropping(
+                            to: CGRect(x: 0, y: srcY0, width: Double(plan.width),
+                                       height: srcY1 - srcY0))
+                        else { continue }
+                        // destY 从顶部量；切片在长图中的顶部位置
+                        let sliceTop = Double(segment.destY - feather) + srcY0
+                        let sliceH = srcY1 - srcY0
+                        let destRect = CGRect(
+                            x: 0,
+                            y: Double(outHeight) - (sliceTop + sliceH) * scale,
+                            width: Double(plan.width) * scale,
+                            height: sliceH * scale)
+                        ctx.saveGState()
+                        ctx.setAlpha(CGFloat(Double(s + 1) / Double(slices + 1)))
+                        ctx.draw(slice, in: destRect)
+                        ctx.restoreGState()
+                    }
+                }
                 // Quartz 坐标原点在左下，destY 是从顶部量的
                 let destRect = CGRect(x: 0,
                                       y: Double(outHeight) - Double(segment.destY + segment.height) * scale,

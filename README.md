@@ -5,7 +5,7 @@ iOS 27 签名版长截图工具：手动滑动，自动识别固定顶栏/底栏
 
 - 显示名：滚动长截图
 - Bundle ID：`com.wgj.scrollshot`（签名时不要改，否则屏幕录制权限可能失效）
-- 版本：1.0.0，最低 iOS 27.0，仅 iPhone 竖屏
+- 版本：1.1.0，最低 iOS 27.0，仅 iPhone 竖屏
 
 ## 功能
 
@@ -28,7 +28,7 @@ iOS 27 签名版长截图工具：手动滑动，自动识别固定顶栏/底栏
 ## 编译
 
 XcodeGen 生成工程，Codemagic 云编译未签名 IPA（ad-hoc codesign 嵌入
-entitlements）。产物 `ScrollShot-unsigned-v1.0.0.ipa`，用自己的证书签名安装。
+entitlements）。产物 `ScrollShot-unsigned-v1.1.0.ipa`，用自己的证书签名安装。
 
 注意：ScreenCaptureKit 只在 iOS 27 真机 SDK 中，模拟器构建会走兜底入口。
 真机行为（尤其是证书能否保留 screen-recording 权限）需实机验证。

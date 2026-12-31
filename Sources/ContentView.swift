@@ -87,7 +87,7 @@ struct ContentView: View {
     private var liveCaptureSection: some View {
         VStack(alignment: .leading, spacing: 12) {
             Text("实时长截图").font(.headline)
-            Text("1. 先打开要截的页面，停在起始位置\n2. 回到这里点开始，在系统弹窗里选「共享整个屏幕」\n3. 切回目标页面，停顿 1 秒后慢慢向下滑动\n4. 滑完回到本 App，点「完成并拼接」")
+            Text("1. 先打开要截的页面，停在起始位置\n2. 回到这里点开始，在系统弹窗里选「共享整个屏幕」\n3. 切回目标页面，停留 2 秒后慢慢向下滑动\n4. 滑完回到本 App，点「完成并拼接」")
                 .font(.subheadline)
                 .foregroundStyle(.secondary)
 

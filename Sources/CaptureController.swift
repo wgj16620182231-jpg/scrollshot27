@@ -31,6 +31,7 @@ final class CaptureController: ObservableObject {
     nonisolated(unsafe) var collector: FrameCollector?
     nonisolated(unsafe) var appInBackground = false
     nonisolated(unsafe) var acceptFramesAfter = Date.distantPast
+    nonisolated(unsafe) var streamStartedAt = Date.distantPast
     nonisolated(unsafe) var lastProcessTime = Date.distantPast
     /// 主线程写、采样队列读的捕获开关
     nonisolated(unsafe) var capturingFlag = false
@@ -42,21 +43,31 @@ final class CaptureController: ObservableObject {
     #endif
 
     init() {
+        // 只认真正切到后台（didEnterBackground）。v1.0 用 willResignActive，
+        // 系统共享弹窗弹出时它也会触发，误判为已切到目标 App，
+        // 弹窗画面被当第一帧拼进长图顶部。
         NotificationCenter.default.addObserver(
-            forName: UIApplication.willResignActiveNotification, object: nil, queue: nil
+            forName: UIApplication.didEnterBackgroundNotification, object: nil, queue: nil
         ) { [weak self] _ in
             guard let self else { return }
             self.sampleQueue.async {
                 self.appInBackground = true
-                // 切到目标 App 后等 0.7 秒再收帧，避开切换动画
-                self.acceptFramesAfter = Date().addingTimeInterval(0.7)
+                // 切到目标 App 后等 1.8 秒再收帧：等共享弹窗消失、
+                // 切换动画结束，长图顶部直接是目标页面内容
+                self.acceptFramesAfter = max(
+                    Date().addingTimeInterval(1.8),
+                    self.streamStartedAt.addingTimeInterval(1.0))
             }
         }
         NotificationCenter.default.addObserver(
-            forName: UIApplication.didBecomeActiveNotification, object: nil, queue: nil
+            forName: UIApplication.willEnterForegroundNotification, object: nil, queue: nil
         ) { [weak self] _ in
             guard let self else { return }
-            self.sampleQueue.async { self.appInBackground = false }
+            self.sampleQueue.async {
+                // 切回本 App 立即停收，切换动画和本 App 界面不进长图
+                self.appInBackground = false
+                self.collector?.noteForeground()
+            }
         }
         if let saved = UserDefaults.standard.string(forKey: "lastCaptureError") {
             lastErrorText = saved
@@ -84,6 +95,9 @@ final class CaptureController: ObservableObject {
             collector?.discard()
             collector = FrameCollector()
             lastProcessTime = .distantPast
+            appInBackground = false
+            acceptFramesAfter = .distantFuture
+            streamStartedAt = .distantPast
         }
         framesReceived = 0
         keyframeCount = 0
@@ -122,8 +136,9 @@ final class CaptureController: ObservableObject {
             do {
                 try await newStream.startCapture()
                 capturingFlag = true
+                sampleQueue.async { self.streamStartedAt = Date() }
                 state = .capturing
-                statusMessage = "捕获中：切到要截的页面，停顿 1 秒后慢慢向下滑动；滑完回到本 App 点「完成并拼接」"
+                statusMessage = "捕获中：切到要截的页面，先停留 2 秒（等弹窗和切换动画过去）再慢慢向下滑动；滑完回到本 App 点「完成并拼接」"
             } catch {
                 handleCaptureError(error)
                 cleanupPicker()
@@ -175,7 +190,8 @@ final class CaptureController: ObservableObject {
     }
     #endif
 
-    /// 在采样队列处理一帧（节流到约 6fps，只在后台且过切换动画后收帧）
+    /// 在采样队列处理一帧（节流到约 6fps；只在真正切到后台、
+    /// 且过 1.8 秒宽限期后收帧，弹窗/切换动画帧一律丢弃）
     nonisolated func processSampleBuffer(_ sampleBuffer: CMSampleBuffer) {
         // 本方法只在 sampleQueue 上被调用，帧状态都 confined 在该队列
         do {

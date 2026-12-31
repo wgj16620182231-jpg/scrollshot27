@@ -27,7 +27,7 @@ workflows:
       - name: Package IPA (ad-hoc + screen-recording entitlements)
         script: |
           set -e
-          rm -rf Payload ScrollShot-unsigned-v1.0.0.ipa
+          rm -rf Payload ScrollShot-unsigned-v1.1.0.ipa
           mkdir -p Payload
           cp -R build/Build/Products/Release-iphoneos/ScrollShot.app Payload/
           codesign -f -s - --entitlements ScrollShot.entitlements Payload/ScrollShot.app
@@ -43,7 +43,7 @@ workflows:
           /usr/libexec/PlistBuddy -c 'Print :CFBundleIcons' Payload/ScrollShot.app/Info.plist || { echo "ICON MISSING: no CFBundleIcons in Info.plist"; exit 1; }
           ls Payload/ScrollShot.app | grep -iE 'appicon.*\.png' || { echo "ICON MISSING: no AppIcon png"; exit 1; }
           file Payload/ScrollShot.app/ScrollShot
-          zip -qry ScrollShot-unsigned-v1.0.0.ipa Payload
-          ls -lh ScrollShot-unsigned-v1.0.0.ipa
+          zip -qry ScrollShot-unsigned-v1.1.0.ipa Payload
+          ls -lh ScrollShot-unsigned-v1.1.0.ipa
     artifacts:
-      - ScrollShot-unsigned-v1.0.0.ipa
+      - ScrollShot-unsigned-v1.1.0.ipa
