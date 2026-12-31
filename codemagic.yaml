@@ -39,7 +39,9 @@ workflows:
           /usr/libexec/PlistBuddy -c 'Print :MinimumOSVersion' Payload/ScrollShot.app/Info.plist
           /usr/libexec/PlistBuddy -c 'Print :CFBundleDisplayName' Payload/ScrollShot.app/Info.plist
           echo "--- icon check ---"
-          ls Payload/ScrollShot.app | grep -iE 'appicon|assets.car' || { echo "ICON MISSING"; exit 1; }
+          ls -la Payload/ScrollShot.app
+          /usr/libexec/PlistBuddy -c 'Print :CFBundleIcons' Payload/ScrollShot.app/Info.plist || { echo "ICON MISSING: no CFBundleIcons in Info.plist"; exit 1; }
+          ls Payload/ScrollShot.app | grep -iE 'appicon.*\.png' || { echo "ICON MISSING: no AppIcon png"; exit 1; }
           file Payload/ScrollShot.app/ScrollShot
           zip -qry ScrollShot-unsigned-v1.0.0.ipa Payload
           ls -lh ScrollShot-unsigned-v1.0.0.ipa
